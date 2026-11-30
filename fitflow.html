@@ -2817,12 +2817,39 @@ async function setActiveCatalogView(view) {
   if (document.getElementById('pane-cats')?.classList.contains('act')) renderCatL1();
   if (document.getElementById('pane-buscar')?.classList.contains('act')) renderSearch(document.getElementById('inp-buscar')?.value?.trim() || '');
 }
+function unclassifiedCatalogProduct(p={}, code='') {
+  const normalizedCode = catalogCode(code || p.cod);
+  if (!normalizedCode) return null;
+  const name = String(p.nom || p.name || normalizedCode).trim() || normalizedCode;
+  return {
+    ...p,
+    cod: p.cod || normalizedCode,
+    nom: p.nom || p.name || name,
+    groups: ['No clasificados'],
+    cat1: 'No clasificados',
+    cat2: '',
+    nodeId: '__unclassified__',
+    groupNodeIds: ['__unclassified__'],
+    groupOrder: [999999],
+    unclassified: true
+  };
+}
 function productForCatalogView(p={}) {
   const view = activeCatalogView();
   const state = catalogViewsState.views[view];
-  if (view === 'old' && !state?.loaded) return p;
+  if (view === 'old' && !state?.loaded) {
+    const groups = Array.isArray(p.groups) ? p.groups.map(x => String(x || '').trim()).filter(Boolean) : [];
+    const cat1 = String(p.cat1 || '').trim();
+    const isUnclassified = p.unclassified === true
+      || !groups.length
+      || /^sin\s+clasificaci[oó]n$/i.test(cat1)
+      || groups.some(group => /^sin\s+clasificaci[oó]n$/i.test(group));
+    return isUnclassified ? unclassifiedCatalogProduct(p) : p;
+  }
   const catalogItem = p.cod ? state?.byCode?.get(catalogCode(p.cod)) : null;
-  if (!catalogItem) return null;
+  if (!catalogItem) {
+    return unclassifiedCatalogProduct(p);
+  }
   const nodeId = catalogProductNodeId(catalogItem, state);
   const nodeGroups = nodeId ? catalogNodePathLabels(state, nodeId) : [];
   const groups = nodeGroups.length ? nodeGroups : (Array.isArray(catalogItem.groups) ? catalogItem.groups.map(x=>String(x||'').trim()).filter(Boolean) : []);
@@ -2833,7 +2860,7 @@ function productForCatalogView(p={}) {
 function activeCatalogProducts() {
   const view = activeCatalogView();
   const state = catalogViewsState.views[view];
-  if (view === 'old' && !state?.loaded) return prods;
+  if (view === 'old' && !state?.loaded) return prods.map(productForCatalogView).filter(Boolean);
   return prods.map(productForCatalogView).filter(Boolean);
 }
 function productMatchesCatPath(p={}, path=[]) {
@@ -6948,6 +6975,30 @@ function normalizeCatalogNode(node={}) {
 function unclassifiedCatalogNode() {
   return {id:'__unclassified__', name:'No clasificados', code:'', level:0, parentId:'', order:999999, virtual:true};
 }
+function mergeMissingCatalogProductsAsUnclassified(products=[], meta=null, viewId='') {
+  const base = Array.isArray(products) ? [...products] : [];
+  const publishedViewId = meta?.id || meta?.viewId || '';
+  if (!Array.isArray(prods) || !prods.length || publishedViewId !== viewId) return base;
+  const seen = new Set(base.map(item => catalogCode(item?.cod)).filter(Boolean));
+  prods.forEach(product => {
+    const code = catalogCode(product?.cod);
+    if (!code || seen.has(code)) return;
+    const name = String(product?.nom || product?.name || code).trim() || code;
+    base.push({
+      cod: product.cod || code,
+      nom: product.nom || product.name || name,
+      groups: ['No clasificados'],
+      cat1: 'No clasificados',
+      cat2: '',
+      nodeId: '__unclassified__',
+      groupNodeIds: ['__unclassified__'],
+      groupOrder: [999999],
+      unclassified: true
+    });
+    seen.add(code);
+  });
+  return base;
+}
 function compareCatalogNodes(a={}, b={}) {
   const ao = Number(a.order);
   const bo = Number(b.order);
@@ -6979,8 +7030,9 @@ function catalogNodePathIds(state={}, nodeId='') {
   return out;
 }
 function buildCatalogViewState(id, products=[], meta=null, error='') {
+  const effectiveProducts = mergeMissingCatalogProductsAsUnclassified(products, meta, id);
   const byCode = new Map();
-  (products||[]).forEach(p => {
+  effectiveProducts.forEach(p => {
     const code = catalogCode(p?.cod);
     if (code && !byCode.has(code)) byCode.set(code, p);
   });
@@ -7006,7 +7058,7 @@ function buildCatalogViewState(id, products=[], meta=null, error='') {
     });
     childrenByParent.forEach(children => children.sort(compareCatalogNodes));
   }
-  const state = {available:!!(products?.length || meta), loaded:!!products?.length, byCode, products:products||[], meta, error, usesNodes, nodes:[...nodeMap.values()], nodeMap, childrenByParent, productsByNode, pathIdsByNode:new Map(), productCountsByNode:new Map()};
+  const state = {available:!!(effectiveProducts.length || meta), loaded:!!effectiveProducts.length, byCode, products:effectiveProducts, meta, error, usesNodes, nodes:[...nodeMap.values()], nodeMap, childrenByParent, productsByNode, pathIdsByNode:new Map(), productCountsByNode:new Map()};
   if (usesNodes) {
     state.nodes.forEach(node => state.pathIdsByNode.set(node.id, catalogNodePathIds(state, node.id)));
     [...byCode.values()].forEach(item => {
